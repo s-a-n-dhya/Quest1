@@ -1,0 +1,107 @@
+AI Prompts Log
+
+Selected substantive prompts used during development, organized by session and kept in chronological order. Repeated clarification requests, simple status questions, capability-only questions, and requests to reproduce prompt logs have been omitted. Pasted code is marked (code); terminal errors/output are summarized in one line.
+
+Session 1 — Building the streaming transcription, dialogue search, and frame lookup pipeline
+
+Asked where the processed audio/transcription output was being stored.
+
+Asked to add transcription of the audio using Whisper.
+
+(error) Whisper `base` model download failed due to a SHA256 checksum mismatch.
+
+Asked to switch to the `large-v3-turbo` Whisper model.
+
+(code) Python script using `whisper.load_model("large")`, yt-dlp, FFmpeg streaming, 10-second audio chunks, and Whisper transcription.
+
+Requested the full corrected, working version of the code.
+
+Asked why the code required a GPU.
+
+(error) Transformers failed to import `AutoProcessor` because of a `torchvision::nms` operator error.
+
+Checked installed PyTorch/torchvision versions; found `torch 2.13.0+cpu` and `torchvision 0.25.0`.
+
+(code) Full `whisper-large-v3-turbo` streaming transcription script using Transformers, yt-dlp, FFmpeg, NumPy, and PyTorch.
+
+Reported that transcription on a 5-minute video stopped around 230 seconds and asked what was causing the early stop.
+
+(error/output) Full transcript ended around 5:04 despite the video continuing.
+
+Explained that downloading the entire video was not an option because videos can be up to one hour long; asked for a faster, more reliable streaming implementation.
+
+Asked for automatic reconnection logic when the YouTube audio stream drops.
+
+(code) Full streaming Whisper `large-v3-turbo` pipeline using yt-dlp + FFmpeg + Transformers with reconnect handling.
+
+Requested the complete working version with the reconnect logic included.
+
+(error/output) Stream stopped around 280 seconds, reconnected, then repeatedly stopped around 300 seconds until all 20 reconnect attempts were exhausted.
+
+Asked to modify the code to handle the final partial segment, search for a target dialogue, retrieve 5 seconds of audio around the match, stop transcription once the dialogue is found, and make matching tolerant of punctuation, casing, and phrasing differences. Target: `"staring at objects around the house"`.
+
+(output) Dialogue was found at approximately 100 seconds and the 5-second segment from 100–105 seconds was retrieved and printed.
+
+Asked to fetch the frame number corresponding to the point where the dialogue starts.
+
+Asked whether the detected timestamp was an audio timestamp and whether it should align with video frames.
+
+Asked for the frame/timestamp fix to be applied directly to the code and for the full corrected version.
+
+(error) `NameError: name 'target_start' is not defined` immediately after the 5-second retrieval step.
+
+Session 2 — Debugging the pipeline and frame extraction
+
+(code) Shared the existing code and asked to identify the bug.
+
+Asked for the fix while changing only the broken part and leaving working code untouched.
+
+(error/output) Dialogue `"staring at objects around the house"` was located successfully, but video FPS lookup failed with `Requested format is not available` from yt-dlp.
+
+(code) Shared the current working code and asked to add frame fetching and display without changing anything else.
+
+Reported that frame retrieval worked but the extracted frame appeared zoomed in compared with the original video.
+
+(output) Successful run: dialogue `"seats and it is almost full every single night"` found at 20.00 seconds; 5-second segment retrieved; FPS was 23.976; frame 480 was computed; a 1920×1080 frame was fetched and displayed.
+
+(error/output) Whisper loaded successfully on CPU, but the audio stream could not be opened; repeated failures ended in an `AssertionError` and `KeyboardInterrupt`.
+
+Session 3 — OK.ru-specific audio/video extraction workaround
+
+Asked to add OK.ru-specific handling: for `ok.ru` URLs, fetch and download the audio separately for transcription while keeping the existing pipeline unchanged and using the fallback only when the normal path fails.
+
+(code) Shared the resulting OK.ru-specific implementation.
+
+Asked for the code to be reformatted and returned.
+
+(error/output) OK.ru reported `Requested format is not available`; the fallback audio download failed with `SSL: UNEXPECTED_EOF_WHILE_READING` and was eventually interrupted.
+
+Asked for the full working code with the necessary OK.ru modifications applied.
+
+(error/output) OK.ru-targeted audio download failed with SSL errors and `403 Forbidden`; FFmpeg could not open the signed media URL.
+
+(error/output) A direct OK.ru media URL was obtained, but FFmpeg still received `403 Forbidden`.
+
+(error/output) Repeated OK.ru fallback attempts failed with SSL/403 errors, so the target dialogue was not located.
+
+(code) Shared the latest version of the code for another iteration.
+
+(error/output) The run reached the OK.ru fallback and began the `0.00s → 10.00s` chunk, but download/retrieval continued to fail.
+
+Requested a robust OK.ru-specific solution that resolves signed media URLs with yt-dlp, transfers media through FFmpeg, downloads audio sequentially, retries failed chunks with fresh URLs, and caches the merged audio for subsequent searches.
+
+Session 4 — Modularization, testing, and UI
+
+Asked to split the working code into modules and provide it as a ZIP file.
+
+Asked for a dedicated folder for unit testing.
+
+Asked to build a minimal UI around the modular code with only two inputs — URL and dialogue — and four outputs — timestamp, frame number, dialogue, and frame image.
+
+Asked how to run the modular project and UI ZIP folders step by step.
+
+Asked for a README explaining how to install dependencies and run the project.
+
+Reported dependency installation errors and requested help resolving missing `torchvision` and OK.ru connection issues.
+
+Asked for a concise project approach document based on the actual code and folder structure.

@@ -1,0 +1,18 @@
+"""Application configuration."""
+VIDEO_URL = "https://ok.ru/video/248244667877"
+MODEL_ID = "openai/whisper-large-v3-turbo"
+
+SAMPLE_RATE = 16000
+CHANNELS = 1
+BYTES_PER_SAMPLE = 2
+
+WINDOW_SECONDS = 10
+MAX_RECONNECTS = 20
+
+OKRU_SEQUENTIAL_CHUNKS = 4
+OKRU_CHUNK_RETRIES = 3
+OKRU_EXTRACT_RETRIES = 6
+
+TARGET_DIALOGUE = "my mind rebels at stagnation"
+RETRIEVE_SECONDS = 5
+SEARCH_BUFFER_SECONDS = 5

@@ -1,0 +1,6 @@
+numpy
+torch
+transformers
+yt-dlp
+opencv-python
+safetensors

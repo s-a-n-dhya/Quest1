@@ -1,0 +1,17 @@
+# Do not upload starter2.py
+starter2.py
+starter.py
+
+# Do not upload video files / partial downloads
+*.mp4
+*.mp4.part
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Virtual environment
+.venv/
+
+# Environment variables
+.env
