@@ -5,6 +5,8 @@ import torch
 import time
 import re
 import cv2
+import tempfile
+import os
 
 from transformers import (
     AutoModelForSpeechSeq2Seq,
@@ -17,7 +19,7 @@ from transformers import (
 # CONFIG
 # ============================================================
 
-VIDEO_URL = "https://www.youtube.com/watch?v=abckzfkg4zI&pp=ygUibXkgbWluZCByZWJlbHMgYXQgc3RhZ25hdGlvbiBzY2VuZQ%3D%3D"
+VIDEO_URL = "https://ok.ru/video/248244667877"
 
 MODEL_ID = "openai/whisper-large-v3-turbo"
 
@@ -36,15 +38,12 @@ MAX_RECONNECTS = 20
 # DIALOGUE TO FIND
 # ============================================================
 
-TARGET_DIALOGUE = "i crave mental exultation"
+TARGET_DIALOGUE = "my mind rebels at stagnation"
 
 # How many seconds to retrieve starting from the dialogue
 RETRIEVE_SECONDS = 5
 
-# Initial buffer before searching for the dialogue.
-# We keep this much previous audio available so that
-# the target can be detected even if it occurs near a
-# chunk boundary.
+# Initial buffer before searching for the dialogue
 SEARCH_BUFFER_SECONDS = 5
 
 
@@ -115,11 +114,17 @@ def normalize_text(text):
 
     text = text.lower()
 
-    # Remove punctuation
-    text = re.sub(r"[^\w\s]", " ", text)
+    text = re.sub(
+        r"[^\w\s]",
+        " ",
+        text
+    )
 
-    # Normalize whitespace
-    text = re.sub(r"\s+", " ", text)
+    text = re.sub(
+        r"\s+",
+        " ",
+        text
+    )
 
     return text.strip()
 
@@ -130,28 +135,151 @@ NORMALIZED_TARGET = normalize_text(
 
 
 # ============================================================
-# GET FRESH YOUTUBE AUDIO STREAM
+# GET AUDIO STREAM
 # ============================================================
 
 def get_audio_stream(url):
 
     options = {
-        "format": "best",
+        "format": "140",
         "quiet": True,
         "no_warnings": True,
     }
 
-    with yt_dlp.YoutubeDL(options) as ydl:
+    try:
 
-        info = ydl.extract_info(
-            url,
-            download=False
+        with yt_dlp.YoutubeDL(options) as ydl:
+
+            info = ydl.extract_info(
+                url,
+                download=False
+            )
+
+            return (
+                info["url"],
+                info.get("duration")
+            )
+
+    except Exception as e:
+
+        # ----------------------------------------------------
+        # FALLBACK ONLY FOR OK.RU
+        # ----------------------------------------------------
+
+        if "ok.ru" not in url:
+
+            raise
+
+        print(
+            "\nNormal stream extraction failed."
         )
 
-        return (
-            info["url"],
-            info.get("duration")
+        print(
+            "OK.ru detected."
         )
+
+        print(
+            "Using OK.ru audio-download fallback..."
+        )
+
+        return get_okru_audio_stream(url)
+
+
+# ============================================================
+# OK.RU AUDIO FALLBACK
+# ============================================================
+
+def get_okru_audio_stream(url):
+
+    """
+    OK.ru fallback.
+
+    Downloads the OK.ru audio using yt-dlp
+    and returns a local WAV file.
+
+    This is used ONLY when normal stream
+    extraction fails for an OK.ru URL.
+    """
+
+    temp_dir = tempfile.mkdtemp(
+        prefix="okru_audio_"
+    )
+
+    output_template = os.path.join(
+        temp_dir,
+        "audio.%(ext)s"
+    )
+
+    command = [
+        "yt-dlp",
+
+        "--no-check-certificates",
+
+        "-f",
+        "hd",
+
+        "-x",
+
+        "--audio-format",
+        "wav",
+
+        "-o",
+        output_template,
+
+        url,
+    ]
+
+    print(
+        "\nDownloading OK.ru audio..."
+    )
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+
+        print(
+            "\nyt-dlp failed:"
+        )
+
+        print(
+            result.stderr
+        )
+
+        raise RuntimeError(
+            "Could not download OK.ru audio."
+        )
+
+    wav_file = os.path.join(
+        temp_dir,
+        "audio.wav"
+    )
+
+    if not os.path.exists(wav_file):
+
+        raise RuntimeError(
+            "yt-dlp completed but audio "
+            "file was not found."
+        )
+
+    print(
+        "\nOK.ru audio downloaded:"
+    )
+
+    print(
+        wav_file
+    )
+
+    # Special marker so stream_and_find()
+    # knows this is a local file.
+
+    return (
+        "LOCAL_AUDIO:" + wav_file,
+        None
+    )
 
 
 # ============================================================
@@ -219,9 +347,9 @@ def find_target_in_result(
 
     Matching is:
 
-    case-insensitive
-    punctuation-insensitive
-    whitespace-insensitive
+    - case-insensitive
+    - punctuation-insensitive
+    - whitespace-insensitive
     """
 
     chunks = result.get(
@@ -230,7 +358,7 @@ def find_target_in_result(
     )
 
     # --------------------------------------------------------
-    # First search individual Whisper chunks
+    # Search individual Whisper chunks
     # --------------------------------------------------------
 
     for chunk in chunks:
@@ -267,8 +395,7 @@ def find_target_in_result(
                     return absolute_start
 
     # --------------------------------------------------------
-    # If target is split across multiple Whisper chunks,
-    # search the complete transcription.
+    # Search complete transcription
     # --------------------------------------------------------
 
     full_text = result.get(
@@ -282,12 +409,6 @@ def find_target_in_result(
 
     if NORMALIZED_TARGET in normalized_full:
 
-        # We know the dialogue is inside this window,
-        # but we don't have an exact timestamp from
-        # the combined text.
-        #
-        # Use the beginning of the window as a safe
-        # fallback.
         return window_start
 
     return None
@@ -313,7 +434,9 @@ def print_result(
             f"\n[{start_time:.1f}s]"
         )
 
-        print(text)
+        print(
+            text
+        )
 
     chunks = result.get(
         "chunks",
@@ -377,17 +500,9 @@ def stream_and_find(url):
         * WINDOW_SECONDS
     )
 
-    # --------------------------------------------------------
-    # We maintain our current video position.
-    # --------------------------------------------------------
-
     processed_seconds = 0.0
 
     reconnect_count = 0
-
-    # --------------------------------------------------------
-    # Once target is found, stop normal transcription.
-    # --------------------------------------------------------
 
     target_found = False
 
@@ -395,15 +510,21 @@ def stream_and_find(url):
 
     while reconnect_count <= MAX_RECONNECTS:
 
-        print("\n========================================")
+        print(
+            "\n========================================"
+        )
+
         print(
             f"Starting stream at "
             f"{processed_seconds:.1f}s"
         )
-        print("========================================")
+
+        print(
+            "========================================"
+        )
 
         # ====================================================
-        # GET FRESH STREAM
+        # GET STREAM
         # ====================================================
 
         try:
@@ -429,7 +550,13 @@ def stream_and_find(url):
                 "Could not get audio stream:"
             )
 
-            print(e)
+            print(
+                type(e).__name__
+            )
+
+            print(
+                repr(e)
+            )
 
             reconnect_count += 1
 
@@ -439,8 +566,7 @@ def stream_and_find(url):
 
 
         # ====================================================
-        # IMPORTANT:
-        # If we are already at the end, stop.
+        # CHECK END OF VIDEO
         # ====================================================
 
         if duration:
@@ -458,35 +584,98 @@ def stream_and_find(url):
         # START FFMPEG
         # ====================================================
 
-        process = subprocess.Popen(
-            [
-                "ffmpeg",
+        if stream_url.startswith(
+            "LOCAL_AUDIO:"
+        ):
 
-                "-ss",
-                str(processed_seconds),
+            # ------------------------------------------------
+            # OK.ru fallback
+            #
+            # yt-dlp downloaded the complete audio.
+            # FFmpeg now reads the local WAV file.
+            # ------------------------------------------------
 
-                "-i",
-                stream_url,
+            local_audio_file = (
+                stream_url.replace(
+                    "LOCAL_AUDIO:",
+                    "",
+                    1
+                )
+            )
 
-                "-ar",
-                str(SAMPLE_RATE),
+            print(
+                "\nUsing downloaded OK.ru audio:"
+            )
 
-                "-ac",
-                str(CHANNELS),
+            print(
+                local_audio_file
+            )
 
-                "-f",
-                "s16le",
+            process = subprocess.Popen(
+                [
+                    "ffmpeg",
 
-                "pipe:1",
-            ],
+                    "-ss",
+                    str(processed_seconds),
 
-            stdout=subprocess.PIPE,
+                    "-i",
+                    local_audio_file,
 
-            stderr=subprocess.DEVNULL,
+                    "-ar",
+                    str(SAMPLE_RATE),
 
-            bufsize=10**8,
+                    "-ac",
+                    str(CHANNELS),
 
-        )
+                    "-f",
+                    "s16le",
+
+                    "pipe:1",
+                ],
+
+                stdout=subprocess.PIPE,
+
+                stderr=subprocess.DEVNULL,
+
+                bufsize=10**8,
+            )
+
+        else:
+
+            # ------------------------------------------------
+            # EXISTING STREAMING CODE
+            #
+            # YouTube / other sites remain unchanged.
+            # ------------------------------------------------
+
+            process = subprocess.Popen(
+                [
+                    "ffmpeg",
+
+                    "-ss",
+                    str(processed_seconds),
+
+                    "-i",
+                    stream_url,
+
+                    "-ar",
+                    str(SAMPLE_RATE),
+
+                    "-ac",
+                    str(CHANNELS),
+
+                    "-f",
+                    "s16le",
+
+                    "pipe:1",
+                ],
+
+                stdout=subprocess.PIPE,
+
+                stderr=subprocess.DEVNULL,
+
+                bufsize=10**8,
+            )
 
 
         audio_buffer = b""
@@ -529,7 +718,7 @@ def stream_and_find(url):
 
 
                 # ------------------------------------------------
-                # Transcribe
+                # TRANSCRIBE
                 # ------------------------------------------------
 
                 result = transcribe_audio(
@@ -540,7 +729,7 @@ def stream_and_find(url):
 
 
                 # ------------------------------------------------
-                # Print transcript
+                # PRINT TRANSCRIPT
                 # ------------------------------------------------
 
                 print_result(
@@ -550,7 +739,7 @@ def stream_and_find(url):
 
 
                 # =================================================
-                # SEARCH FOR TARGET
+                # SEARCH TARGET
                 # =================================================
 
                 found_time = (
@@ -565,9 +754,7 @@ def stream_and_find(url):
 
                     target_found = True
 
-                    target_time = (
-                        found_time
-                    )
+                    target_time = found_time
 
                     print(
                         "\n"
@@ -579,7 +766,7 @@ def stream_and_find(url):
                     )
 
                     print(
-                        f"Dialogue: "
+                        f'Dialogue: '
                         f'"{TARGET_DIALOGUE}"'
                     )
 
@@ -592,7 +779,6 @@ def stream_and_find(url):
                         "=" * 60
                     )
 
-                    # Stop reading the stream.
                     process.kill()
 
                     break
@@ -657,10 +843,6 @@ def stream_and_find(url):
                 - processed_seconds
             )
 
-            # ------------------------------------------------
-            # If only a small amount remains, process it.
-            # ------------------------------------------------
-
             if (
                 remaining_video > 0
                 and remaining_video <= WINDOW_SECONDS
@@ -690,10 +872,6 @@ def stream_and_find(url):
                     )
 
 
-                    # --------------------------------------------
-                    # Search target in final chunk
-                    # --------------------------------------------
-
                     found_time = (
                         find_target_in_result(
                             result,
@@ -705,15 +883,13 @@ def stream_and_find(url):
 
                         target_found = True
 
-                        target_time = (
-                            found_time
-                        )
+                        target_time = found_time
 
                 break
 
 
         # ====================================================
-        # STREAM DIED UNEXPECTEDLY
+        # STREAM DIED
         # ====================================================
 
         reconnect_count += 1
@@ -736,7 +912,7 @@ def stream_and_find(url):
 
 
     # ========================================================
-    # TARGET WAS FOUND
+    # TARGET NOT FOUND
     # ========================================================
 
     if not target_found:
@@ -753,8 +929,7 @@ def stream_and_find(url):
 
 
     # ========================================================
-    # RETRIEVE 5 SECONDS STARTING FROM
-    # TARGET
+    # RETRIEVE 5 SECONDS
     # ========================================================
 
     print(
@@ -783,15 +958,7 @@ def stream_and_find(url):
 
 
     # ========================================================
-    # IMPORTANT
-    # ========================================================
-    #
-    # We DO NOT download the video.
-    #
-    # We obtain a fresh YouTube stream URL and tell
-    # FFmpeg to seek directly to the target.
-    #
-    # Therefore only the required audio is streamed.
+    # RETRIEVE AUDIO
     # ========================================================
 
     try:
@@ -799,6 +966,30 @@ def stream_and_find(url):
         stream_url, duration = (
             get_audio_stream(url)
         )
+
+
+        # ----------------------------------------------------
+        # Handle local OK.ru fallback
+        # ----------------------------------------------------
+
+        if stream_url.startswith(
+            "LOCAL_AUDIO:"
+        ):
+
+            local_audio_file = (
+                stream_url.replace(
+                    "LOCAL_AUDIO:",
+                    "",
+                    1
+                )
+            )
+
+            retrieve_input = local_audio_file
+
+        else:
+
+            retrieve_input = stream_url
+
 
         retrieve_process = subprocess.Popen(
             [
@@ -808,7 +999,7 @@ def stream_and_find(url):
                 str(target_time),
 
                 "-i",
-                stream_url,
+                retrieve_input,
 
                 "-t",
                 str(RETRIEVE_SECONDS),
@@ -863,7 +1054,7 @@ def stream_and_find(url):
 
 
         # ====================================================
-        # TRANSCRIBE THE 5 SECOND RETRIEVAL
+        # TRANSCRIBE 5-SECOND RETRIEVAL
         # ====================================================
 
         actual_seconds = (
@@ -910,7 +1101,9 @@ def stream_and_find(url):
             "target audio:"
         )
 
-        print(e)
+        print(
+            e
+        )
 
 
     # ========================================================
@@ -940,10 +1133,6 @@ def stream_and_find(url):
         "=" * 60
     )
 
-    # ========================================================
-    # FIX: RETURN TARGET TIME
-    # ========================================================
-
     return target_time
 
 
@@ -951,15 +1140,20 @@ def stream_and_find(url):
 # GET FRAME NUMBER
 # ============================================================
 
-def get_frame_number(video_url, timestamp):
+def get_frame_number(
+    video_url,
+    timestamp
+):
+
     """
-    Get FPS and calculate the frame number corresponding
-    to the given timestamp.
+    Get FPS and calculate the frame number
+    corresponding to the given timestamp.
     """
 
-    print("\nGetting video FPS...")
+    print(
+        "\nGetting video FPS..."
+    )
 
-    # Get the actual video stream URL
     options = {
         "format": "bestvideo/best",
         "quiet": True,
@@ -967,61 +1161,105 @@ def get_frame_number(video_url, timestamp):
     }
 
     with yt_dlp.YoutubeDL(options) as ydl:
+
         info = ydl.extract_info(
             video_url,
             download=False
         )
+
         video_stream_url = info["url"]
 
-    # Open video stream
-    cap = cv2.VideoCapture(video_stream_url)
+
+    cap = cv2.VideoCapture(
+        video_stream_url
+    )
 
     if not cap.isOpened():
-        print("Could not open video stream.")
+
+        print(
+            "Could not open video stream."
+        )
+
         return None
 
-    fps = cap.get(cv2.CAP_PROP_FPS)
+
+    fps = cap.get(
+        cv2.CAP_PROP_FPS
+    )
 
     cap.release()
 
+
     if fps <= 0:
-        print("Could not determine FPS.")
+
+        print(
+            "Could not determine FPS."
+        )
+
         return None
 
-    frame_number = round(timestamp * fps)
 
-    print("\n============================================================")
-    print("FRAME INFORMATION")
-    print("============================================================")
-    print(f"Video FPS       : {fps}")
-    print(f"Dialogue time   : {timestamp:.3f}s")
-    print(f"Frame number    : {frame_number}")
-    print("============================================================")
+    frame_number = round(
+        timestamp * fps
+    )
+
+
+    print(
+        "\n============================================================"
+    )
+
+    print(
+        "FRAME INFORMATION"
+    )
+
+    print(
+        "============================================================"
+    )
+
+    print(
+        f"Video FPS       : {fps}"
+    )
+
+    print(
+        f"Dialogue time   : {timestamp:.3f}s"
+    )
+
+    print(
+        f"Frame number    : {frame_number}"
+    )
+
+    print(
+        "============================================================"
+    )
 
     return frame_number
 
-# ============================================================
-# FETCH AND DISPLAY FRAME
-# ============================================================
 
 # ============================================================
 # FETCH AND DISPLAY FRAME
 # ============================================================
 
-def fetch_and_display_frame(video_url, timestamp):
+def fetch_and_display_frame(
+    video_url,
+    timestamp
+):
+
     """
     Fetch and display the video frame corresponding
     to the given timestamp.
     """
 
-    print("\nFetching target frame...")
+    print(
+        "\nFetching target frame..."
+    )
 
-    # Get the actual video stream URL
+
     options = {
         "format": "bestvideo/best",
         "quiet": True,
         "no_warnings": True,
     }
+
 
     with yt_dlp.YoutubeDL(options) as ydl:
 
@@ -1032,13 +1270,6 @@ def fetch_and_display_frame(video_url, timestamp):
 
         video_stream_url = info["url"]
 
-    # --------------------------------------------------------
-    # Use FFmpeg to seek directly to the target timestamp.
-    #
-    # scale=iw:ih keeps the original frame dimensions.
-    # setsar=1 removes any non-square pixel aspect ratio
-    # that can make the frame appear incorrectly cropped.
-    # --------------------------------------------------------
 
     process = subprocess.Popen(
         [
@@ -1070,15 +1301,22 @@ def fetch_and_display_frame(video_url, timestamp):
         stderr=subprocess.DEVNULL,
     )
 
-    frame_data, _ = process.communicate()
+
+    frame_data, _ = (
+        process.communicate()
+    )
 
     process.wait()
 
+
     if not frame_data:
 
-        print("Could not fetch frame.")
+        print(
+            "Could not fetch frame."
+        )
 
         return None
+
 
     # --------------------------------------------------------
     # Convert JPEG bytes into OpenCV image
@@ -1089,73 +1327,116 @@ def fetch_and_display_frame(video_url, timestamp):
         dtype=np.uint8
     )
 
+
     frame = cv2.imdecode(
         frame_array,
         cv2.IMREAD_COLOR
     )
 
+
     if frame is None:
 
-        print("Could not decode frame.")
+        print(
+            "Could not decode frame."
+        )
 
         return None
+
 
     # --------------------------------------------------------
     # Display frame
     # --------------------------------------------------------
 
-    print("\n============================================================")
-    print("TARGET FRAME")
-    print("============================================================")
-    print(f"Timestamp       : {timestamp:.3f}s")
+    print(
+        "\n============================================================"
+    )
+
+    print(
+        "TARGET FRAME"
+    )
+
+    print(
+        "============================================================"
+    )
+
+    print(
+        f"Timestamp       : {timestamp:.3f}s"
+    )
+
     print(
         f"Frame resolution: "
         f"{frame.shape[1]}x{frame.shape[0]}"
     )
-    print("Displaying frame...")
-    print("Press any key on the image window to close.")
-    print("============================================================")
 
-    # --------------------------------------------------------
-# Display frame while fitting it to the screen
-# --------------------------------------------------------
+    print(
+        "Displaying frame..."
+    )
+
+    print(
+        "Press any key on the image window to close."
+    )
+
+    print(
+        "============================================================"
+    )
+
 
     display_frame = frame.copy()
+
 
     screen_width = 1200
     screen_height = 675
 
-    height, width = display_frame.shape[:2]
+
+    height, width = (
+        display_frame.shape[:2]
+    )
+
 
     scale = min(
         screen_width / width,
         screen_height / height
-)
+    )
 
-    new_width = int(width * scale)
-    new_height = int(height * scale)
+
+    new_width = int(
+        width * scale
+    )
+
+    new_height = int(
+        height * scale
+    )
+
 
     display_frame = cv2.resize(
         display_frame,
-        (new_width, new_height),
+        (
+            new_width,
+            new_height
+        ),
         interpolation=cv2.INTER_AREA
-)
+    )
+
 
     cv2.namedWindow(
         "Target Frame",
         cv2.WINDOW_NORMAL
-)
+    )
+
 
     cv2.imshow(
         "Target Frame",
         display_frame
-)
+    )
+
 
     cv2.waitKey(0)
 
     cv2.destroyAllWindows()
 
+
     return frame
+
 
 # ============================================================
 # RUN
@@ -1163,10 +1444,11 @@ def fetch_and_display_frame(video_url, timestamp):
 
 if __name__ == "__main__":
 
-    # FIX: stream_and_find() returns target_time
-    target_time = stream_and_find(VIDEO_URL)
+    target_time = stream_and_find(
+        VIDEO_URL
+    )
 
-    # FIX: only calculate frame if target was found
+
     if target_time is not None:
 
         frame_number = get_frame_number(
@@ -1174,7 +1456,7 @@ if __name__ == "__main__":
             target_time
         )
 
-        # Fetch and display the target frame
+
         frame = fetch_and_display_frame(
             VIDEO_URL,
             target_time
